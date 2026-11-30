@@ -1,3 +1,4 @@
+import os
 import requests
 import json
 from operator import *
@@ -187,6 +188,7 @@ for p in pids:
 
     data = response.json()
     properties[p]['instanceOfStats'] = {} 
+    properties[p]['projectInstanceOfStats'] = {}
     properties[p]['projectsQids'] = {'all':[],'sub':[],'obj':[]}
     properties[p]['projects'] = []
     properties[p]['projectsSub'] = []
@@ -263,18 +265,12 @@ for p in pids:
                 project_qid = project_uri.split("/")[-1]
 
                 if project_qid not in properties[p]['projectsQids']['all']:
-                    if project_qid not in labelLookup:
-                        print("No label found for project",project_qid)
-                        continue
                     properties[p]['projectsQids']['all'].append(project_qid)
-                    properties[p]['projects'].append({'qid':project_qid,'label':labelLookup[project_qid]})
+                    properties[p]['projects'].append({'qid':project_qid,'label':getLabel(project_qid)})
 
                 if project_qid not in properties[p]['projectsQids']['sub']:
-                    if project_qid not in labelLookup:
-                        print("No label found for project",project_qid)
-                        continue                    
                     properties[p]['projectsQids']['sub'].append(project_qid)
-                    properties[p]['projectsSub'].append({'qid':project_qid,'label':labelLookup[project_qid]})
+                    properties[p]['projectsSub'].append({'qid':project_qid,'label':getLabel(project_qid)})
 
         if 'parojectObj_list' in result:
             for project_uri in result['parojectObj_list']['value'].split(","):
@@ -289,6 +285,61 @@ for p in pids:
                 if project_qid not in properties[p]['projectsQids']['obj']:
                     properties[p]['projectsQids']['obj'].append(project_qid)
                     properties[p]['projectsObj'].append({'qid':project_qid,'label':getLabel(project_qid)})
+
+    if len(data['results']['bindings']) > 0:
+        if properties[p]['type'] == 'wikibase-item':
+            proj_sparql = f"""
+                SELECT ?project ?instanceOfSub ?instanceOfObj (COUNT(*) AS ?count)
+                WHERE
+                {{
+                    {{
+                        SELECT DISTINCT ?project ?item1 ?item2 ?instanceOfSub ?instanceOfObj
+                        WHERE
+                        {{
+                            ?item1 wdt:{p} ?item2 .
+                            ?item1 wdt:P1 ?instanceOfSub .
+                            ?item2 wdt:P1 ?instanceOfObj .
+                            {{ ?item1 wdt:P11 ?project . }} UNION {{ ?item2 wdt:P11 ?project . }}
+                        }}
+                    }}
+                }}
+                GROUP BY ?project ?instanceOfSub ?instanceOfObj
+            """
+        else:
+            proj_sparql = f"""
+                SELECT ?project ?instanceOfSub (COUNT(*) AS ?count)
+                WHERE
+                {{
+                    {{
+                        SELECT DISTINCT ?project ?item1 ?item2 ?instanceOfSub
+                        WHERE
+                        {{
+                            ?item1 wdt:{p} ?item2 .
+                            ?item1 wdt:P1 ?instanceOfSub .
+                            ?item1 wdt:P11 ?project .
+                        }}
+                    }}
+                }}
+                GROUP BY ?project ?instanceOfSub
+            """
+
+        proj_response = requests.get(
+            SPARQL_ENDPOINT,
+            params={'query': proj_sparql},
+            headers=headers,
+        )
+        proj_data = proj_response.json()
+        for row in proj_data['results']['bindings']:
+            project_qid = row['project']['value'].split('/')[-1]
+            subType = row['instanceOfSub']['value'].split('/')[-1]
+            objType = row['instanceOfObj']['value'].split('/')[-1] if 'instanceOfObj' in row else 'Literal'
+            cnt = int(row['count']['value'])
+            if project_qid not in properties[p]['projectInstanceOfStats']:
+                properties[p]['projectInstanceOfStats'][project_qid] = {}
+            properties[p]['projectInstanceOfStats'][project_qid][f"{subType}-{objType}"] = cnt
+            if project_qid not in properties[p]['projectsQids']['all']:
+                properties[p]['projectsQids']['all'].append(project_qid)
+                properties[p]['projects'].append({'qid': project_qid, 'label': getLabel(project_qid)})
 
 
     total = 0
@@ -337,11 +388,11 @@ for p in pids:
         properties[p]['objStatsTotal']=properties[p]['objStatsTotal']+ t['count']
 
     for qid in properties[p]['objStats']:
-        properties[p]['objStats'][qid] = { 'qid': qid, 'count':properties[p]['objStats'][qid], 'percent': round(properties[p]['objStats'][qid] / properties[p]['subStatsTotal'] * 100), 'label': getLabel(qid)  }
+        properties[p]['objStats'][qid] = { 'qid': qid, 'count':properties[p]['objStats'][qid], 'percent': round(properties[p]['objStats'][qid] / properties[p]['objStatsTotal'] * 100), 'label': getLabel(qid)  }
 
 
     for qid in properties[p]['subStats']:
-        properties[p]['subStats'][qid] = { 'qid': qid, 'count':properties[p]['subStats'][qid], 'percent': round(properties[p]['subStats'][qid] / properties[p]['objStatsTotal'] * 100), 'label': getLabel(qid)  }
+        properties[p]['subStats'][qid] = { 'qid': qid, 'count':properties[p]['subStats'][qid], 'percent': round(properties[p]['subStats'][qid] / properties[p]['subStatsTotal'] * 100), 'label': getLabel(qid)  }
 
 
 
@@ -416,7 +467,7 @@ for p in properties:
     subStatsSorted = sorted(properties[p]['subStats'].items(),key=lambda x:getitem(x[1],'count'),reverse=True)
 
     first_group = subStatsSorted[0:6]
-    rest_group = subStatsSorted[7:]
+    rest_group = subStatsSorted[6:]
 
     current_precent = 0;
     gradient_entries = []
@@ -432,15 +483,14 @@ for p in properties:
             gradient_color = f"rgb({qids_colors[fg[0]][0]},{qids_colors[fg[0]][1]},{qids_colors[fg[0]][2]}) 0 {current_precent}%"
         else:
 
-            rando_gray = grays.pop(1)
+            rando_gray = grays.pop(0)
 
             gradient_color = f"{rando_gray} 0 {current_precent}%"
 
         gradient_entries.append(gradient_color)
         
     if len(rest_group) > 0:
-        # gradient_entries.append(f"gray 0 {360 * ((100-current_precent)/100)}%")
-        gradient_entries.append(f"gray 0 {100-current_precent}%")
+        gradient_entries.append("gray 0 100%")
     else:
         
 
@@ -455,7 +505,7 @@ for p in properties:
 
     objStatsSorted = sorted(properties[p]['objStats'].items(),key=lambda x:getitem(x[1],'count'),reverse=True)
     first_group = objStatsSorted[0:6]
-    rest_group = objStatsSorted[7:]
+    rest_group = objStatsSorted[6:]
 
     current_precent = 0;
     gradient_entries = []
@@ -467,14 +517,13 @@ for p in properties:
             # gradient_color = f"rgb({qids_colors[fg[0]][0]},{qids_colors[fg[0]][1]},{qids_colors[fg[0]][2]}) 0 {360 * (current_precent/100)}%"
             gradient_color = f"rgb({qids_colors[fg[0]][0]},{qids_colors[fg[0]][1]},{qids_colors[fg[0]][2]}) 0 {current_precent}%"
         else:
-            rando_gray = grays.pop(1)
+            rando_gray = grays.pop(0)
             gradient_color = f"{rando_gray} 0 {current_precent}%"
 
         gradient_entries.append(gradient_color)
         
     if len(rest_group) > 0:
-        # gradient_entries.append(f"gray 0 {360 * ((100-current_precent)/100)}%")
-        gradient_entries.append(f"gray 0 {100-current_precent}%")
+        gradient_entries.append("gray 0 100%")
     else:
 
         pass
@@ -485,9 +534,10 @@ for p in properties:
     properties[p]['objStatsGradient'] = gradient
 
 
-
-
-json.dump({"properties":properties, 'qids':global_qid_count, 'qids_colors':qids_colors, 'date': str(date.today())},open("../data/properties.json",'w'),indent=2 )
+qids_labels = {qid: getLabel(qid) for qid in global_qid_count}
+output_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'data', 'properties.json')
+with open(output_path, 'w') as out_f:
+    json.dump({"properties":properties, 'qids':global_qid_count, 'qids_colors':qids_colors, 'qids_labels':qids_labels, 'date': str(date.today())}, out_f, indent=2)
 
 
 # print(properties)
